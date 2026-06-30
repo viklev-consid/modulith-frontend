@@ -233,24 +233,62 @@ export function publicUser(user: SessionUser) {
   };
 }
 
+// A cold backend after idle can take a while to send headers; cap the wait so
+// a slow refresh fails fast as "session expired" instead of bubbling up an
+// unhandled UND_ERR_HEADERS_TIMEOUT during render/proxy.
+const REFRESH_TIMEOUT_MS = 10_000;
+
+type RefreshedSession = ReturnType<typeof sessionFromTokenResponse>;
+
+// Refresh tokens rotate: the backend invalidates the old refresh token on use.
+// When a session goes idle and several requests (proxy + parallel prefetches)
+// race to refresh the same token, only the first must hit the backend — the
+// rest share its result. Keyed on the refresh token so a rotated token starts
+// a fresh entry, and cleared once settled.
+const inflightRefreshes = new Map<string, Promise<RefreshedSession | null>>();
+
+async function performRefresh(
+  refreshToken: string,
+): Promise<RefreshedSession | null> {
+  try {
+    const response = await fetchBackend("/v1/users/token/refresh", {
+      method: "POST",
+      body: JSON.stringify({ refreshToken }),
+      headers: {
+        "content-type": "application/json",
+      },
+      signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
+    });
+
+    if (!response.ok) {
+      return null;
+    }
+
+    return sessionFromTokenResponse((await response.json()) as TokenResponse);
+  } catch {
+    // Network error or timeout — treat as a failed refresh so callers fall
+    // back to "unauthenticated" rather than throwing.
+    return null;
+  }
+}
+
 export async function refreshSession(session: SessionData) {
-  if (!session.refreshToken) {
+  const refreshToken = session.refreshToken;
+  if (!refreshToken) {
     return null;
   }
 
-  const response = await fetchBackend("/v1/users/token/refresh", {
-    method: "POST",
-    body: JSON.stringify({ refreshToken: session.refreshToken }),
-    headers: {
-      "content-type": "application/json",
-    },
+  const existing = inflightRefreshes.get(refreshToken);
+  if (existing) {
+    return existing;
+  }
+
+  const pending = performRefresh(refreshToken).finally(() => {
+    inflightRefreshes.delete(refreshToken);
   });
+  inflightRefreshes.set(refreshToken, pending);
 
-  if (!response.ok) {
-    return null;
-  }
-
-  return sessionFromTokenResponse((await response.json()) as TokenResponse);
+  return pending;
 }
 
 export async function getHasCompletedOnboarding(accessToken: string) {

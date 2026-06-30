@@ -12,7 +12,32 @@ import {
   shouldRefreshSession,
 } from "@/lib/session";
 
+/**
+ * Render-safe session read. Returns the session only when its access token is
+ * still usable. It NEVER refreshes or writes the cookie, because in a Server
+ * Component / prefetch render the cookie store is read-only — `session.save()`
+ * there throws "Cookies can only be modified in a Server Action or Route
+ * Handler". Refresh + cookie rotation for rendered requests is owned by the
+ * proxy (`proxy.ts`), which runs before render and can write the response
+ * cookie. By the time render reads the cookie, the token is already fresh.
+ */
 export const getUsableServerSession = cache(async () => {
+  const session = await getSession();
+
+  if (!hasRefreshableSession(session) || !hasUsableSession(session)) {
+    return null;
+  }
+
+  return session;
+});
+
+/**
+ * Route-handler session read. Refreshes and persists the rotated token when
+ * needed. Safe to call only from Route Handlers / Server Actions (where cookie
+ * writes are allowed). Used by the auth route handlers, which the proxy matcher
+ * excludes from its pre-render refresh.
+ */
+export async function ensureUsableServerSession() {
   const session = await getSession();
 
   if (!hasRefreshableSession(session)) {
@@ -32,7 +57,7 @@ export const getUsableServerSession = cache(async () => {
   }
 
   return session;
-});
+}
 
 export async function getServerSessionUser() {
   const session = await getUsableServerSession();
@@ -72,21 +97,4 @@ export async function requireServerPermission(permission: string) {
   }
 
   return currentUser;
-}
-
-export async function syncServerOnboardingState(
-  hasCompletedOnboarding: boolean,
-) {
-  const session = await getSession();
-
-  if (!hasUsableSession(session)) {
-    return;
-  }
-
-  if (session.hasCompletedOnboarding === hasCompletedOnboarding) {
-    return;
-  }
-
-  session.hasCompletedOnboarding = hasCompletedOnboarding;
-  await session.save();
 }

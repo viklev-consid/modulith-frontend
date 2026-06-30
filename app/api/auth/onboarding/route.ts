@@ -4,12 +4,39 @@ import {
   problemResponse,
   readJsonBody,
 } from "@/lib/backend";
-import { getUsableServerSession } from "@/lib/server-auth";
+import { ensureUsableServerSession } from "@/lib/server-auth";
 
 export const dynamic = "force-dynamic";
 
+// Reconcile redirect target. The proxy gates onboarding on the session
+// cookie's `hasCompletedOnboarding` flag, which can drift from the backend
+// (e.g. onboarding finished on another device). A render that detects the
+// drift cannot fix the cookie itself — Server Components have a read-only
+// cookie store — so it redirects here instead. We re-read the authoritative
+// flag, persist it (legal in a Route Handler), and bounce to the right place.
+// Idempotent and force-dynamic, so safe to reach via GET.
+export async function GET(request: Request) {
+  const session = await ensureUsableServerSession();
+
+  if (!session?.accessToken) {
+    return Response.redirect(new URL("/login", request.url));
+  }
+
+  session.hasCompletedOnboarding = await getHasCompletedOnboarding(
+    session.accessToken,
+  );
+  await session.save();
+
+  return Response.redirect(
+    new URL(
+      session.hasCompletedOnboarding ? "/app" : "/onboarding",
+      request.url,
+    ),
+  );
+}
+
 export async function POST(request: Request) {
-  const session = await getUsableServerSession();
+  const session = await ensureUsableServerSession();
 
   if (!session?.accessToken) {
     return Response.json(
@@ -40,7 +67,7 @@ export async function POST(request: Request) {
 }
 
 export async function PUT() {
-  const session = await getUsableServerSession();
+  const session = await ensureUsableServerSession();
 
   if (!session?.accessToken) {
     return Response.json(

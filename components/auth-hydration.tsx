@@ -4,11 +4,7 @@ import type { ReactNode } from "react";
 
 import { currentUserQueryKey, sessionQueryKey } from "@/lib/auth-query";
 import { createQueryClient } from "@/lib/query-client";
-import {
-  getServerCurrentUser,
-  getServerSessionUser,
-  syncServerOnboardingState,
-} from "@/lib/server-auth";
+import { getServerCurrentUser, getServerSessionUser } from "@/lib/server-auth";
 
 export async function AuthHydration({
   children,
@@ -31,8 +27,10 @@ export async function AuthHydration({
   }
 
   if (!requireCompletedOnboarding && currentUser.hasCompletedOnboarding) {
-    await syncServerOnboardingState(true);
-    redirect("/app");
+    // The cookie's onboarding flag is stale (backend says complete). We can't
+    // write the cookie from a render, so hand off to the reconcile route
+    // handler, which persists the flag and forwards to /app.
+    redirect("/api/auth/onboarding");
   }
 
   const queryClient = createQueryClient();
